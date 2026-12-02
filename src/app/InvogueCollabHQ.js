@@ -85,6 +85,8 @@ const cleanPhone = v => { const d = (v||'').replace(/[\s\-+]/g,'').replace(/^91/
 // Stable identity key for a creator: last 10 digits of the phone. Used to link a
 // creator's collabs even when the name was typed differently across deals.
 const phoneKey = v => { const d = (v||'').replace(/\D/g,''); return d.length>=10 ? d.slice(-10) : ''; };
+// Case/whitespace-insensitive name key, so "Pragyan Sreshtha sarangi " matches "Pragyan Sreshtha Sarangi".
+const nameKey = s => (s||'').replace(/\s+/g,' ').trim().toLowerCase();
 // Two deals/records are the same creator if their phones match; otherwise fall back to name.
 const sameCreator = (a,b) => { const pa=phoneKey(a?.phone), pb=phoneKey(b?.phone); if(pa&&pb) return pa===pb; return (a?.inf||a?.name||'').trim().toLowerCase() === (b?.inf||b?.name||'').trim().toLowerCase(); };
 const validUrl = v => { if(!v) return false; const s = v.trim(); return /^https?:\/\/.+/.test(s) || /^[a-zA-Z0-9][\w\-]*\.[a-zA-Z]{2,}/.test(s); };
@@ -194,7 +196,7 @@ async function loadFromSupabase() {
     inv:d.invoice_amount!=null?{amount:d.invoice_amount,match:d.invoice_match,at:d.invoice_at,note:d.invoice_note,link:d.invoice_note}:null,
     shipHistory:d.ship_history||[],
     renegotiationNote:d.renegotiation_note||"", reapprovalNote:d.reapproval_note||"",
-    managerNote:d.manager_note||"", rejectionReason:d.rejection_reason||"",
+    managerNote:d.manager_note||"", internalNote:d.internal_note||"", rejectionReason:d.rejection_reason||"",
     productOnHand:d.no_shipment||false, creatorArmy:d.creator_army||false, armyMonth:d.army_month||null,
     deleted:d.deleted||false,
     dels:delsByDeal[d.id]||[], pays:paysByDeal[d.id]||[],
@@ -628,7 +630,7 @@ export default function InvogueCollabHQ() {
             inv:d.invoice_amount!=null?{amount:d.invoice_amount,match:d.invoice_match,at:d.invoice_at,note:d.invoice_note,link:d.invoice_note}:null,
             shipHistory:d.ship_history||[],
             renegotiationNote:d.renegotiation_note||"", reapprovalNote:d.reapproval_note||"",
-            managerNote:d.manager_note||"", rejectionReason:d.rejection_reason||"",
+            managerNote:d.manager_note||"", internalNote:d.internal_note||"", rejectionReason:d.rejection_reason||"",
             productOnHand:d.no_shipment||false, creatorArmy:d.creator_army||false, armyMonth:d.army_month||null,
             deleted:d.deleted||false,
             dels:delsByDeal[d.id]||[], pays:paysByDeal[d.id]||[],
@@ -1481,6 +1483,7 @@ export default function InvogueCollabHQ() {
       payment_terms:nDeal.paymentTerms||"Net 15 days",
       email:nDeal.email,
       products_json:JSON.stringify(nDeal.products||[]),
+      internal_note:(nDeal.internalNote||"").trim()||null,
       creator_army:!!nDeal.creatorArmy, army_month:nDeal.armyMonth||null,
     });
     if(dealErr) { console.error("Deal insert failed:",dealErr); return notify("Failed to save deal: "+dealErr.message,"err"); }
@@ -1568,6 +1571,7 @@ export default function InvogueCollabHQ() {
       address: (typeof addr==='object'&&addr) ? addr : {street:parts[0]||(typeof addr==='string'?addr:"")||"", city:parts[1]||"", state:parts[2]||"", pincode:parts[3]||""},
       paymentTerms:deal.paymentTerms||"Net 15 days",
       cid:deal.cid||campaigns[0]?.id||"",
+      internalNote:deal.internalNote||"",
       dels:(deal.dels||[]).map(dl=>({id:dl.id||uid(),type:dl.type,desc:dl.desc,st:dl.st||'pending',link:dl.link||""})),
     });
     setEditingDealId(deal.id);
@@ -1633,6 +1637,7 @@ export default function InvogueCollabHQ() {
         usage_rights:nDeal.usage, deadline:nDeal.deadline, profile_link:nDeal.profile,
         phone:nDeal.phone, address:addressStr, email:nDeal.email,
         products_json:JSON.stringify(nDeal.products||[]), payment_terms:nDeal.paymentTerms||"Net 15 days",
+        internal_note:(nDeal.internalNote||"").trim()||null,
         ...statusReset,
       }).eq('id',editingDealId);
       if(updErr){ console.error("Deal update failed:",updErr); return notify("Failed to update deal: "+updErr.message,"err"); }
@@ -1655,7 +1660,7 @@ export default function InvogueCollabHQ() {
 
       await supabase.from('audit_log').insert({deal_id:editingDealId,user_name:userName,action:needsReapproval?'Deal edited — reverted to pending for manager re-approval':'Deal edited',detail:`${f(nDeal.amount)} | ${newDels.length} deliverables`,created_at:ts});
 
-      const patch = {inf:nDeal.inf,email:nDeal.email,platform:nDeal.platform,followers:nDeal.followers,products:nDeal.products,product:productStr,amount:+nDeal.amount,cid:nDeal.cid,usage:nDeal.usage,deadline:nDeal.deadline,profile:nDeal.profile,phone:nDeal.phone,address:addressStr,paymentTerms:nDeal.paymentTerms,dels:newDels,...(needsReapproval?{status:'pending',appBy:null,appAt:null,ackToken:null,reapprovalNote:changeSummary}:{})};
+      const patch = {inf:nDeal.inf,email:nDeal.email,platform:nDeal.platform,followers:nDeal.followers,products:nDeal.products,product:productStr,amount:+nDeal.amount,cid:nDeal.cid,usage:nDeal.usage,deadline:nDeal.deadline,profile:nDeal.profile,phone:nDeal.phone,address:addressStr,paymentTerms:nDeal.paymentTerms,internalNote:(nDeal.internalNote||"").trim(),dels:newDels,...(needsReapproval?{status:'pending',appBy:null,appAt:null,ackToken:null,reapprovalNote:changeSummary}:{})};
       setDeals(prev=>prev.map(d=>d.id===editingDealId?{...d,...patch}:d));
       setSel(prev=>prev&&prev.id===editingDealId?{...prev,...patch}:prev);
       setModal(null); setNDeal(null); setEditingDealId(null); setFormErrors({});
@@ -2111,7 +2116,7 @@ export default function InvogueCollabHQ() {
   // ─── CREATOR ARMY ───
   const PRODUCT_RECEIVED = ["shipped","delivered_prod","partial_live","live","payment_details_received","invoice_ok","invoice_pending_approval","payment_requested","payment_approved","partial_paid","paid"];
   const reelLive = (d) => (d.dels||[]).some(dl=>!STORY_RE.test(dl.type||"") && dl.st==="live");
-  const armyDealsFor = (name) => deals.filter(d=>d.creatorArmy && d.inf===name);
+  const armyDealsFor = (name) => deals.filter(d=>d.creatorArmy && nameKey(d.inf)===nameKey(name));
   const armyMonthsActive = (member) => {
     const [fy,fm] = (member.joinedAt||"").slice(0,7).split("-").map(Number);
     const [ty,tm] = currentMonth().split("-").map(Number);
@@ -2120,10 +2125,10 @@ export default function InvogueCollabHQ() {
   };
   // Products a creator holds: everything from collabs that reached them + manual/gift entries.
   const productsHeldBy = (name) => {
-    const fromDeals = deals.filter(d=>d.inf===name && (PRODUCT_RECEIVED.includes(d.status)||d.productOnHand))
+    const fromDeals = deals.filter(d=>nameKey(d.inf)===nameKey(name) && (PRODUCT_RECEIVED.includes(d.status)||d.productOnHand))
       .flatMap(d=>((d.products&&d.products.length)?d.products:[{name:d.product}]).filter(p=>p&&p.name)
         .map(p=>({product:p.name, variant:[p.color,p.cut,p.size].filter(Boolean).join(", "), source:d.creatorArmy?"army collab":"collab", at:(d.at||"").slice(0,10), dealId:d.id})));
-    const manual = creatorProducts.filter(p=>p.inf===name).map(p=>({product:p.product, variant:p.variant, source:p.source, at:(p.receivedAt||"").slice(0,10), id:p.id, manual:true, note:p.note}));
+    const manual = creatorProducts.filter(p=>nameKey(p.inf)===nameKey(name)).map(p=>({product:p.product, variant:p.variant, source:p.source, at:(p.receivedAt||"").slice(0,10), id:p.id, manual:true, note:p.note}));
     return [...manual, ...fromDeals];
   };
   const armyStats = (member) => {
@@ -2137,7 +2142,7 @@ export default function InvogueCollabHQ() {
     const completedThisMonth = all.filter(d=>d.armyMonth===cm && reelLive(d)).length;
     return {totalCompleted, owed, left, assignedThisMonth, completedThisMonth, quota:member.quota||5, activeMonths, deals:all};
   };
-  const isArmyMember = (name) => armyMembers.some(m=>m.inf===name);
+  const isArmyMember = (name) => armyMembers.some(m=>nameKey(m.inf)===nameKey(name));
 
   const enrollArmyMember = async ({infName, quota, retainer, poc, notes}) => {
     if(!(role==="admin"||role==="negotiator")){ notify("You can't enrol creators into the Army","err"); return false; }
@@ -6320,6 +6325,7 @@ return (
 
           {!getCamp(nDeal.cid)?.agency&&<><Field label="Amount (INR) *"><Inp value={nDeal.amount} onChange={e=>setNDeal({...nDeal,amount:e.target.value})} type="number" prefix="₹" error={formErrors.amount}/></Field>
           <Field label="Payment Terms"><Sel value={nDeal.paymentTerms||"next_15th"} onChange={e=>setNDeal({...nDeal,paymentTerms:e.target.value})} options={[{v:"next_15th",l:"Next 15th after going live"},{v:"45_days",l:"45 days after going live"},{v:"60_days",l:"60 days after going live"},{v:"immediate",l:"Immediate (on going live)"},{v:"advance",l:"Advance (before going live)"},{v:"custom",l:"Custom"}]}/></Field></>}
+          <Field label="Internal Note (optional)"><Textarea value={nDeal.internalNote||""} onChange={e=>setNDeal({...nDeal,internalNote:e.target.value})} placeholder="Private note for the team — not shared with the creator or shown in the confirmation email…" rows={2}/><div style={{fontSize:"11px",color:T.sub,marginTop:"4px"}}>🔒 Internal only — never included in the creator's confirmation email.</div></Field>
 
           {/* Deliverables */}
           <div style={{marginTop:"12px",padding:"12px",background:formErrors.dels?T.errBg:T.goldSoft,borderRadius:"2px",border:formErrors.dels?`1px solid ${T.err}`:"none"}}>
@@ -6850,6 +6856,10 @@ return (
                 if(canEditNote) return <div style={{marginBottom:"20px"}}><Btn v="outline" sm onClick={()=>{setMgrNoteF("");setMgrNoteEdit(sel.id)}}>📌 Add Management Note</Btn></div>;
                 return null;
               })()}
+              {sel.internalNote&&!perfHide&&<div style={{borderLeft:`3px solid ${T.sub}`,background:T.surfaceAlt,borderRadius:"2px",padding:"12px 14px",marginBottom:"22px"}}>
+                <div style={{fontSize:"10px",letterSpacing:"1.5px",textTransform:"uppercase",fontWeight:700,color:T.sub,marginBottom:"6px"}}>🔒 Internal Note <span style={{fontWeight:400,textTransform:"none",letterSpacing:0}}>· not shared with creator</span></div>
+                <div style={{fontSize:"13px",color:T.text,lineHeight:1.5,whiteSpace:"pre-wrap"}}>{sel.internalNote}</div>
+              </div>}
               <div style={{display:"flex",alignItems:"center",gap:"10px",marginBottom:"22px",flexWrap:"wrap"}}>
                 <Badge s={sel.status}/>
                 {lastLog&&<span style={{fontSize:"11px",color:T.sub,fontStyle:"italic",fontFamily:T.display}}>{lastLog.a} · {lastLog.u} · {lastLog.t}</span>}

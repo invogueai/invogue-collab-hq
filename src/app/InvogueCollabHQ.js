@@ -3376,17 +3376,20 @@ ${bodies}</body></html>`);
     setDropReasonF("");
   };
 
-  const approveDropRequest = (d) => {
+  const approveDropRequest = (d, override=false) => {
     if(role!=="approver"&&role!=="admin") return notify("Only Manager or Admin can approve drop requests","err");
-    if(productWithCreator(d)) return notify(DROP_BLOCK_MSG,"err");
+    const stuck = productWithCreator(d);
+    // The product-recovery guard blocks finalizing a drop while the product is still
+    // out with the creator — unless an admin explicitly overrides (writes it off).
+    if(stuck && !(override && role==="admin")) return notify(role==="admin"?DROP_BLOCK_MSG+" Use Override & Approve to write it off.":DROP_BLOCK_MSG,"err");
     const userName = loggedIn?.name||"Manager";
-    const ts = new Date().toISOString();
     supabase.from('deals').update({status:'dropped'}).eq('id',d.id).then(({error})=>{if(error) console.error("Drop approval failed:",error);});
     upDeal(d.id,{status:"dropped"});
-    addLog(d.id,userName,"Drop approved by manager",d.dropReason?`Original reason: ${d.dropReason}`:"");
+    const overrideNote = (stuck&&override) ? "Override: product stays with the creator (written off)" : "";
+    addLog(d.id,userName,"Drop approved by manager",[overrideNote, d.dropReason?`Original reason: ${d.dropReason}`:""].filter(Boolean).join(" · "));
     setSel(null);
     setModal(null);
-    notify("Collab drop approved","warn");
+    notify(stuck&&override?"Drop approved — product written off (stays with creator)":"Collab drop approved","warn");
   };
 
   const rejectDropRequest = (d) => {
@@ -3857,10 +3860,14 @@ return (
                 <div onClick={()=>{setSel(d);setModal("detail")}} style={{cursor:"pointer",flex:1}}>
                   <div style={{fontSize:"13px",fontWeight:700}}>{d.inf} <span style={{fontSize:"11px",fontWeight:400,color:T.sub}}>· {fAmt(d.amount)} · by {d.by}</span></div>
                   {(d.dropReason||d.renegotiationNote)&&<div style={{fontSize:"12px",color:T.sub,marginTop:"2px"}}>Reason: {d.dropReason||d.renegotiationNote}</div>}
-                  {productWithCreator(d)&&<div style={{fontSize:"11px",color:T.err,marginTop:"4px",fontWeight:600}}>⚠ Product still with creator — arrange pickup before approving</div>}
+                  {productWithCreator(d)&&<div style={{fontSize:"11px",color:T.err,marginTop:"4px",fontWeight:600}}>⚠ Product still with creator — {role==="admin"?"pick it up first, or override to write it off":"arrange pickup before approving"}</div>}
                 </div>
                 <div style={{display:"flex",gap:"6px"}}>
-                  <Btn v="ok" sm disabled={productWithCreator(d)} onClick={()=>approveDropRequest(d)}>✓ Approve Drop</Btn>
+                  {productWithCreator(d)
+                    ? (role==="admin"
+                        ? <Btn v="danger" sm onClick={()=>setConfirmAction({title:"Override & Approve Drop",msg:`Approve this drop even though the product is still with ${d.inf}? The product will be written off — it stays with the creator and no pickup will be recorded.`,onConfirm:()=>{approveDropRequest(d,true);setConfirmAction(null)}})}>⚠ Override &amp; Approve</Btn>
+                        : <Btn v="ok" sm disabled onClick={()=>{}}>✓ Approve Drop</Btn>)
+                    : <Btn v="ok" sm onClick={()=>approveDropRequest(d)}>✓ Approve Drop</Btn>}
                   <Btn v="outline" sm onClick={()=>rejectDropRequest(d)}>✕ Reject</Btn>
                 </div>
               </div>
@@ -4365,10 +4372,14 @@ return (
                   <div style={{fontWeight:700,fontSize:"14px"}}>{d.inf} <span style={{color:T.sub,fontWeight:400}}>· {d.platform}</span></div>
                   <div style={{fontSize:"11px",color:T.sub,marginTop:"1px"}}>{d.product} · {fAmt(d.amount)} · by {d.by}</div>
                   {(d.dropReason||d.renegotiation_note)&&<div style={{fontSize:"12px",color:T.err,marginTop:"4px",padding:"4px 8px",background:"rgba(180,35,24,.08)",borderRadius:"2px"}}>Reason: {d.dropReason||d.renegotiation_note}</div>}
-                  {productWithCreator(d)&&<div style={{fontSize:"11px",color:T.err,marginTop:"4px",fontWeight:600}}>⚠ Product still with creator — arrange pickup before approving</div>}
+                  {productWithCreator(d)&&<div style={{fontSize:"11px",color:T.err,marginTop:"4px",fontWeight:600}}>⚠ Product still with creator — {role==="admin"?"pick it up first, or override to write it off":"arrange pickup before approving"}</div>}
                 </div>
                 <div style={{display:"flex",gap:"6px"}}>
-                  <Btn v="ok" sm disabled={productWithCreator(d)} onClick={()=>approveDropRequest(d)}>✓ Approve Drop</Btn>
+                  {productWithCreator(d)
+                    ? (role==="admin"
+                        ? <Btn v="danger" sm onClick={()=>setConfirmAction({title:"Override & Approve Drop",msg:`Approve this drop even though the product is still with ${d.inf}? The product will be written off — it stays with the creator and no pickup will be recorded.`,onConfirm:()=>{approveDropRequest(d,true);setConfirmAction(null)}})}>⚠ Override &amp; Approve</Btn>
+                        : <Btn v="ok" sm disabled onClick={()=>{}}>✓ Approve Drop</Btn>)
+                    : <Btn v="ok" sm onClick={()=>approveDropRequest(d)}>✓ Approve Drop</Btn>}
                   <Btn v="outline" sm onClick={()=>rejectDropRequest(d)}>✕ Reject</Btn>
                 </div>
               </div>
@@ -7254,7 +7265,15 @@ return (
               {(role==="negotiator"||role==="admin")&&["live","partial_live","payment_details_received"].includes(sel.status)&&isPaymentEligible(sel)&&!sel.paymentDetailsAt&&sel.agencyManaged&&<Btn v="gold" onClick={()=>openAgencyModal(sel)}>🏢 Attach Agency Invoice &amp; Details</Btn>}
               {sel.paymentDetailsAt&&sel.status!=="paid"&&(role==="negotiator"||role==="admin"||role==="approver")&&<div style={{fontSize:"12px",color:T.ok,fontWeight:700,padding:"6px 10px",background:T.okBg,borderRadius:"2px"}}>{sel.agencyManaged?`🏢 Agency invoice attached (${sel.agencyName||"agency"}) — ready for Finance`:"🧾 Payment details received — ready for Finance to pay"}</div>}
               {sel.status==="manager_approved"&&<div style={{fontSize:"12px",color:T.info,fontWeight:700,padding:"6px 10px",background:T.infoBg,borderRadius:"2px"}}>✅ Manager approved — awaiting admin final approval (₹50K+ deal)</div>}
-              {sel.status==="drop_requested"&&(role==="approver"||role==="admin")&&<div style={{display:"flex",gap:"6px"}}><Btn v="ok" sm onClick={()=>approveDropRequest(sel)}>✓ Approve Drop</Btn><Btn v="outline" sm onClick={()=>rejectDropRequest(sel)}>✕ Reject Drop</Btn></div>}
+              {sel.status==="drop_requested"&&(role==="approver"||role==="admin")&&<div style={{display:"flex",gap:"6px",flexWrap:"wrap",alignItems:"center"}}>
+                {productWithCreator(sel)
+                  ? (role==="admin"
+                      ? <Btn v="danger" sm onClick={()=>setConfirmAction({title:"Override & Approve Drop",msg:`Approve this drop even though the product is still with ${sel.inf}? The product will be written off — it stays with the creator and no pickup will be recorded.`,onConfirm:()=>{approveDropRequest(sel,true);setConfirmAction(null)}})}>⚠ Override &amp; Approve Drop</Btn>
+                      : <Btn v="ok" sm disabled onClick={()=>{}}>✓ Approve Drop</Btn>)
+                  : <Btn v="ok" sm onClick={()=>approveDropRequest(sel)}>✓ Approve Drop</Btn>}
+                <Btn v="outline" sm onClick={()=>rejectDropRequest(sel)}>✕ Reject Drop</Btn>
+                {productWithCreator(sel)&&<span style={{fontSize:"11px",color:T.err,fontWeight:600}}>⚠ Product still with creator{role==="admin"?" — override writes it off":" — arrange pickup first"}</span>}
+              </div>}
               {sel.status==="drop_requested"&&role==="negotiator"&&<div style={{fontSize:"12px",color:T.warn,fontWeight:700,padding:"6px 10px",background:T.warnBg,borderRadius:"2px"}}>⏳ Drop request pending manager approval</div>}
               {(role==="finance"||role==="admin")&&!isAgencyDeal(sel)&&!["pending","renegotiate","rejected","dropped"].includes(sel.status)&&rem>0&&<Btn v="ok" onClick={()=>{setPayF({type:paid===0?"advance":"partial",amount:"",note:""});setModal("payment")}}>💰 Record Payment</Btn>}
               {(role==="finance"||role==="admin")&&sel.status==="disputed"&&<>

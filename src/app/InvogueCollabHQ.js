@@ -4525,7 +4525,6 @@ return (
         // name mismatches / duplicate payees, and (2) HDFC PAB_VENDOR/NEFT bank-upload xlsx.
         const exportBatchCSV = async () => {
           const selectedDeals = deals.filter(d=>batchSelected[d.id]);
-          if(selectedDeals.length===0) return notify("No deals selected for export","err");
           let ExcelJS;
           try {
             const mod = await import('exceljs/dist/exceljs.min.js');
@@ -4535,7 +4534,7 @@ return (
 
           const dateStr = new Date().toLocaleDateString('en-GB').split('/').join('-'); // dd-mm-yyyy
 
-          const rowsData = selectedDeals.map(d=>{
+          const dealRows = selectedDeals.map(d=>{
             const inf = influencers.find(x=>x.name===d.inf);
             const pd = d.paymentDetails || {}; // details the influencer/agency submitted via the secure form
             const rem = remaining(d);
@@ -4557,6 +4556,30 @@ return (
             };
           });
 
+          // Creator Army rewards selected for payout (keyed "reward:<id>" in batchSelected).
+          const selectedRewardIds = Object.keys(batchSelected).filter(k=>k.startsWith("reward:")&&batchSelected[k]).map(k=>k.slice(7));
+          const rewardRows = creatorIncentives.filter(i=>selectedRewardIds.includes(i.id)).map(inc=>{
+            const inf = influencers.find(x=>x.name===inc.inf);
+            const amt = +inc.amount||0;
+            return {
+              reward:true, inc,
+              d:{ collabId:"REWARD", id:inc.id, inf:inc.inf, amount:amt, payments:[], paymentDueDate:"", payment_terms:"" },
+              inf,
+              beneficiary: inf?.bankHolder || inc.inf || "",
+              bankName: "",
+              account: String(inf?.bankAccount || ""),
+              ifsc: inf?.bankIfsc || "",
+              pan: inf?.panNumber || "",
+              upi: inf?.upiId || "",
+              mobile: String(inf?.phone || ""),
+              rem: amt, tdsApply:false, tdsAmt:0, netPay:amt,
+              terms: "Army reward",
+              fyTotal: getFYTotalForInfluencer(inc.inf),
+            };
+          });
+          const rowsData = [...dealRows, ...rewardRows];
+          if(rowsData.length===0) return notify("Nothing selected for export","err");
+
           // Duplicate detection: same beneficiary name OR same account number appearing more than once.
           const beneCount={}, acctCount={};
           rowsData.forEach(r=>{ const b=(r.beneficiary||"").trim().toLowerCase(); if(b)beneCount[b]=(beneCount[b]||0)+1; const a=(r.account||"").trim(); if(a)acctCount[a]=(acctCount[a]||0)+1; });
@@ -4571,7 +4594,7 @@ return (
           rowsData.forEach(r=>{
             const nameMismatch = (r.beneficiary||"").trim().toLowerCase() !== (r.d.inf||"").trim().toLowerCase();
             const isDup = ((beneCount[(r.beneficiary||"").trim().toLowerCase()]||0)>1) || ((acctCount[(r.account||"").trim()]||0)>1);
-            const flags = [nameMismatch?"Name mismatch":"", isDup?"Duplicate payee":""].filter(Boolean).join(" · ");
+            const flags = [r.reward?("Army reward: "+(r.inc.description||"")):"", nameMismatch?"Name mismatch":"", isDup?"Duplicate payee":""].filter(Boolean).join(" · ");
             const row = ws.addRow([
               r.d.collabId||r.d.id.slice(0,8), r.d.inf, r.beneficiary, nameMismatch?"DIFFERENT":"match",
               r.bankName, r.account, r.ifsc, r.pan, r.upi, r.mobile,
@@ -4598,7 +4621,8 @@ return (
           const bankRows = rowsData.filter(r=>r.account && r.ifsc);
           bankRows.forEach(r=>{
             const pymtMode = (r.ifsc||"").toUpperCase().startsWith("ICIC") ? "FT" : "NEFT"; // same-bank (ICICI) transfers use FT
-            const br = bws.addRow(["PAB_VENDOR",pymtMode,DEBIT_ACC_NO, r.beneficiary, r.account, r.ifsc, r.netPay, "","","","","", dateStr, "","","","","",""]);
+            const remark = r.reward ? ("Army reward"+(r.inc.description?" - "+r.inc.description:"")) : "";
+            const br = bws.addRow(["PAB_VENDOR",pymtMode,DEBIT_ACC_NO, r.beneficiary, r.account, r.ifsc, r.netPay, "","","","",remark, dateStr, "","","","","",""]);
             [3,5,6].forEach(ci=>{ br.getCell(ci).numFmt='@'; }); // debit acc, bene acc, ifsc as text
           });
           const bankBuf = await bwb.xlsx.writeBuffer();
@@ -4652,10 +4676,13 @@ return (
               <div style={{border:`1px solid ${T.gold}`,borderRadius:"10px",padding:"16px 18px",marginBottom:"22px",background:"rgba(176,141,87,0.05)"}}>
                 <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:"12px",flexWrap:"wrap",gap:"8px"}}>
                   <div style={{display:"flex",alignItems:"center",gap:"8px"}}><span style={{fontSize:"15px"}}>🏆</span><span style={{fontFamily:DISPLAY,fontSize:"18px",fontWeight:500}}>Creator Army Rewards</span><span style={{fontSize:"11px",color:T.sub}}>· {rewardsDue.length} approved, awaiting payout</span></div>
-                  <div style={{fontSize:"13px",fontWeight:700,color:T.gold}}>{f(total)} due</div>
+                  <div style={{display:"flex",alignItems:"center",gap:"10px"}}>
+                    {batchMode&&<Btn v="outline" sm onClick={()=>{const obj={};rewardsDue.forEach(i=>{obj["reward:"+i.id]=true});setBatchSelected(prev=>({...prev,...obj}))}}>Select All</Btn>}
+                    <span style={{fontSize:"13px",fontWeight:700,color:T.gold}}>{f(total)} due</span>
+                  </div>
                 </div>
                 {rewardsDue.slice().sort((a,b)=>new Date(b.at)-new Date(a.at)).map(inc=><div key={inc.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:"10px",padding:"9px 0",borderTop:`1px solid ${T.borderSoft}`,fontSize:"13px",flexWrap:"wrap"}}>
-                  <div style={{minWidth:"160px"}}><span style={{fontWeight:600}}>{inc.inf}</span><span style={{color:T.sub,marginLeft:"8px"}}>{inc.description}</span>{inc.month&&<span style={{color:T.sub,marginLeft:"6px",fontSize:"11px"}}>· {inc.month}</span>}</div>
+                  <div style={{minWidth:"160px",display:"flex",alignItems:"center",gap:"8px"}}>{batchMode&&<input type="checkbox" checked={!!batchSelected["reward:"+inc.id]} onChange={()=>setBatchSelected(prev=>({...prev,["reward:"+inc.id]:!prev["reward:"+inc.id]}))} style={{cursor:"pointer"}}/>}<div><span style={{fontWeight:600}}>{inc.inf}</span><span style={{color:T.sub,marginLeft:"8px"}}>{inc.description}</span>{inc.month&&<span style={{color:T.sub,marginLeft:"6px",fontSize:"11px"}}>· {inc.month}</span>}</div></div>
                   <div style={{display:"flex",alignItems:"center",gap:"10px"}}>
                     <span style={{fontWeight:700}}>{f(inc.amount)}</span>
                     {(role==="admin"||role==="finance")?<Btn v="gold" sm onClick={()=>setIncentiveStatus(inc,"paid")}>Mark paid</Btn>:<span style={{fontSize:"11px",color:T.sub}}>approved</span>}

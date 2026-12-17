@@ -4558,20 +4558,26 @@ return (
 
           // Creator Army rewards selected for payout (keyed "reward:<id>" in batchSelected).
           const selectedRewardIds = Object.keys(batchSelected).filter(k=>k.startsWith("reward:")&&batchSelected[k]).map(k=>k.slice(7));
+          const nrm = s => (s||"").replace(/\s+/g,"").toLowerCase();
           const rewardRows = creatorIncentives.filter(i=>selectedRewardIds.includes(i.id)).map(inc=>{
-            const inf = influencers.find(x=>x.name===inc.inf);
+            const inf = influencers.find(x=>nrm(x.name)===nrm(inc.inf));
             const amt = +inc.amount||0;
+            // Army creators' bank details come from the payment form on their collabs, not the influencer master.
+            // Use the most recently submitted payment details for this creator that has account + IFSC.
+            const pd = deals
+              .filter(d=>nrm(d.inf)===nrm(inc.inf) && d.paymentDetails && d.paymentDetails.account && d.paymentDetails.ifsc)
+              .sort((a,b)=>new Date(b.paymentDetails.submittedAt||0)-new Date(a.paymentDetails.submittedAt||0))[0]?.paymentDetails || {};
             return {
               reward:true, inc,
               d:{ collabId:"REWARD", id:inc.id, inf:inc.inf, amount:amt, payments:[], paymentDueDate:"", payment_terms:"" },
               inf,
-              beneficiary: inf?.bankHolder || inc.inf || "",
-              bankName: "",
-              account: String(inf?.bankAccount || ""),
-              ifsc: inf?.bankIfsc || "",
-              pan: inf?.panNumber || "",
-              upi: inf?.upiId || "",
-              mobile: String(inf?.phone || ""),
+              beneficiary: pd.beneficiary || pd.panName || inf?.bankHolder || inc.inf || "",
+              bankName: pd.bank || "",
+              account: String(pd.account || inf?.bankAccount || ""),
+              ifsc: pd.ifsc || inf?.bankIfsc || "",
+              pan: pd.pan || inf?.panNumber || "",
+              upi: pd.upi || inf?.upiId || "",
+              mobile: String(pd.phone || inf?.phone || ""),
               rem: amt, tdsApply:false, tdsAmt:0, netPay:amt,
               terms: "Army reward",
               fyTotal: getFYTotalForInfluencer(inc.inf),

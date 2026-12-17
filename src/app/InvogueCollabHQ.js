@@ -2149,8 +2149,9 @@ export default function InvogueCollabHQ() {
     if(!infName){ notify("Pick a creator","err"); return false; }
     if(isArmyMember(infName)){ notify(infName+" is already in the Creator Army","err"); return false; }
     const inf = influencers.find(x=>x.name===infName);
-    const {error} = await supabase.from('creator_army_members').insert({influencer_id:inf?.id||null, influencer_name:infName, monthly_quota:+quota||5, monthly_retainer:+retainer||0, poc:poc||inf?.poc||"", notes:notes||"", joined_at:new Date().toISOString().slice(0,10)});
+    const {data,error} = await supabase.from('creator_army_members').insert({influencer_id:inf?.id||null, influencer_name:infName, monthly_quota:+quota||5, monthly_retainer:+retainer||0, poc:poc||inf?.poc||"", notes:notes||"", joined_at:new Date().toISOString().slice(0,10)}).select().single();
     if(error){ console.error(error); notify("Couldn't enrol: "+error.message,"err"); return false; }
+    if(data) setArmyMembers(prev=>[...prev,{id:data.id, infId:data.influencer_id, inf:data.influencer_name, status:data.status, quota:data.monthly_quota??5, retainer:data.monthly_retainer||0, tier:data.tier||"", poc:data.poc||"", joinedAt:data.joined_at, notes:data.notes||""}]);
     notify(infName+" added to the Creator Army!");
     return true;
   };
@@ -2159,20 +2160,23 @@ export default function InvogueCollabHQ() {
     const db={}; if(patch.quota!=null)db.monthly_quota=+patch.quota; if(patch.retainer!=null)db.monthly_retainer=+patch.retainer; if(patch.status)db.status=patch.status; if(patch.poc!=null)db.poc=patch.poc; if(patch.notes!=null)db.notes=patch.notes;
     const {error}=await supabase.from('creator_army_members').update(db).eq('id',id);
     if(error){ console.error(error); return notify("Couldn't update: "+error.message,"err"); }
+    setArmyMembers(prev=>prev.map(m=>m.id===id?{...m,...(patch.quota!=null?{quota:+patch.quota}:{}),...(patch.retainer!=null?{retainer:+patch.retainer}:{}),...(patch.status?{status:patch.status}:{}),...(patch.poc!=null?{poc:patch.poc}:{}),...(patch.notes!=null?{notes:patch.notes}:{})}:m));
     notify("Membership updated.");
   };
   const addCreatorProduct = async ({infName, product, variant, source, note}) => {
     if(!product) return notify("Enter a product","err");
     const inf = influencers.find(x=>x.name===infName);
-    const {error}=await supabase.from('creator_products').insert({influencer_id:inf?.id||null, influencer_name:infName, product, variant:variant||null, source:source||"gift", note:note||null});
+    const {data,error}=await supabase.from('creator_products').insert({influencer_id:inf?.id||null, influencer_name:infName, product, variant:variant||null, source:source||"gift", note:note||null}).select().single();
     if(error){ console.error(error); return notify("Couldn't add product: "+error.message,"err"); }
+    if(data) setCreatorProducts(prev=>[...prev,{id:data.id, inf:data.influencer_name, product:data.product, variant:data.variant||"", source:data.source, dealId:data.deal_id, receivedAt:data.received_at, note:data.note||""}]);
     notify("Product added to "+infName+"'s inventory.");
   };
-  const removeCreatorProduct = async (id) => { const {error}=await supabase.from('creator_products').delete().eq('id',id); if(error)notify("Couldn't remove","err"); };
+  const removeCreatorProduct = async (id) => { const {error}=await supabase.from('creator_products').delete().eq('id',id); if(error){notify("Couldn't remove","err");return;} setCreatorProducts(prev=>prev.filter(x=>x.id!==id)); };
   const addIncentive = async ({member, description, amount}) => {
     if(!description||!amount) return notify("Add a description and amount","err");
-    const {error}=await supabase.from('creator_incentives').insert({member_id:member.id, influencer_name:member.inf, month:currentMonth(), description, amount:+amount, status:'pending', added_by:loggedIn?.name||"You"});
+    const {data,error}=await supabase.from('creator_incentives').insert({member_id:member.id, influencer_name:member.inf, month:currentMonth(), description, amount:+amount, status:'pending', added_by:loggedIn?.name||"You"}).select().single();
     if(error){ console.error(error); return notify("Couldn't add reward: "+error.message,"err"); }
+    if(data) setCreatorIncentives(prev=>[...prev,{id:data.id, memberId:data.member_id, inf:data.influencer_name, month:data.month, description:data.description||"", amount:data.amount||0, status:data.status, addedBy:data.added_by, at:data.created_at}]);
     notify("Performance reward logged (pending approval).");
   };
   const setIncentiveStatus = async (inc, status) => {
@@ -2180,19 +2184,23 @@ export default function InvogueCollabHQ() {
     if(status==="paid"&&!(role==="admin"||role==="finance")) return notify("Only admin/finance can mark paid","err");
     const {error}=await supabase.from('creator_incentives').update({status, resolved_by:loggedIn?.name||"You"}).eq('id',inc.id);
     if(error){ console.error(error); return notify("Couldn't update: "+error.message,"err"); }
+    setCreatorIncentives(prev=>prev.map(x=>x.id===inc.id?{...x,status,resolvedBy:loggedIn?.name||"You"}:x));
     notify(status==="approved"?"Reward approved.":status==="paid"?"Reward marked paid.":"Updated.");
   };
   const generateRetainer = async (member, month) => {
     if(!(role==="admin"||role==="finance")) return notify("Only admin/finance can generate retainers","err");
     if(creatorRetainers.some(r=>r.memberId===member.id&&r.month===month)) return notify("Retainer already generated for "+month,"err");
-    const {error}=await supabase.from('creator_retainers').insert({member_id:member.id, influencer_name:member.inf, month, amount:member.retainer||0, status:'pending'});
+    const {data,error}=await supabase.from('creator_retainers').insert({member_id:member.id, influencer_name:member.inf, month, amount:member.retainer||0, status:'pending'}).select().single();
     if(error){ console.error(error); return notify("Couldn't generate: "+error.message,"err"); }
+    if(data) setCreatorRetainers(prev=>[...prev,{id:data.id, memberId:data.member_id, inf:data.influencer_name, month:data.month, amount:data.amount||0, status:data.status, paidBy:data.paid_by, paidAt:data.paid_at}]);
     notify("Retainer generated for "+member.inf+" · "+month);
   };
   const payRetainer = async (r) => {
     if(!(role==="admin"||role==="finance")) return notify("Only admin/finance can pay retainers","err");
-    const {error}=await supabase.from('creator_retainers').update({status:'paid', paid_by:loggedIn?.name||"You", paid_at:new Date().toISOString()}).eq('id',r.id);
+    const ts=new Date().toISOString();
+    const {error}=await supabase.from('creator_retainers').update({status:'paid', paid_by:loggedIn?.name||"You", paid_at:ts}).eq('id',r.id);
     if(error){ console.error(error); return notify("Couldn't update: "+error.message,"err"); }
+    setCreatorRetainers(prev=>prev.map(x=>x.id===r.id?{...x,status:'paid',paidBy:loggedIn?.name||"You",paidAt:ts}:x));
     notify("Retainer marked paid.");
   };
   // Assign a collab to an army creator for a month — opens the New Deal modal pre-tagged.
@@ -4640,6 +4648,21 @@ return (
 
           {/* ── TAB: READY TO PAY ── */}
           {financeTab==="pay"&&<>
+            {(()=>{ const rewardsDue=creatorIncentives.filter(i=>i.status==="approved"); if(rewardsDue.length===0) return null; const total=rewardsDue.reduce((s,i)=>s+(+i.amount||0),0); return (
+              <div style={{border:`1px solid ${T.gold}`,borderRadius:"10px",padding:"16px 18px",marginBottom:"22px",background:"rgba(176,141,87,0.05)"}}>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:"12px",flexWrap:"wrap",gap:"8px"}}>
+                  <div style={{display:"flex",alignItems:"center",gap:"8px"}}><span style={{fontSize:"15px"}}>🏆</span><span style={{fontFamily:DISPLAY,fontSize:"18px",fontWeight:500}}>Creator Army Rewards</span><span style={{fontSize:"11px",color:T.sub}}>· {rewardsDue.length} approved, awaiting payout</span></div>
+                  <div style={{fontSize:"13px",fontWeight:700,color:T.gold}}>{f(total)} due</div>
+                </div>
+                {rewardsDue.slice().sort((a,b)=>new Date(b.at)-new Date(a.at)).map(inc=><div key={inc.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:"10px",padding:"9px 0",borderTop:`1px solid ${T.borderSoft}`,fontSize:"13px",flexWrap:"wrap"}}>
+                  <div style={{minWidth:"160px"}}><span style={{fontWeight:600}}>{inc.inf}</span><span style={{color:T.sub,marginLeft:"8px"}}>{inc.description}</span>{inc.month&&<span style={{color:T.sub,marginLeft:"6px",fontSize:"11px"}}>· {inc.month}</span>}</div>
+                  <div style={{display:"flex",alignItems:"center",gap:"10px"}}>
+                    <span style={{fontWeight:700}}>{f(inc.amount)}</span>
+                    {(role==="admin"||role==="finance")?<Btn v="gold" sm onClick={()=>setIncentiveStatus(inc,"paid")}>Mark paid</Btn>:<span style={{fontSize:"11px",color:T.sub}}>approved</span>}
+                  </div>
+                </div>)}
+              </div>
+            ); })()}
             {pendingPayments.length===0&&<div style={{fontSize:"13px",color:T.sub,padding:"20px 0",textAlign:"center"}}>No invoices pending payment</div>}
             {batchMode&&pendingPayments.length>0&&<div style={{marginBottom:"12px"}}><Btn v="outline" sm onClick={()=>selectAllInGroup(pendingPayments)}>Select All ({pendingPayments.length})</Btn></div>}
             <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(360px,1fr))",gap:"18px"}}>

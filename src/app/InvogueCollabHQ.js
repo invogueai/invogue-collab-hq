@@ -97,7 +97,7 @@ const validUrl = v => { if(!v) return false; const s = v.trim(); return /^https?
 async function fetchAllAuditLogs() {
   const all = []; let from = 0; const size = 1000;
   for(;;){
-    const { data, error } = await supabase.from('audit_log').select('*').order('created_at', { ascending: true }).range(from, from+size-1);
+    const { data, error } = await supabase.from('audit_log').select('deal_id,created_at,user_name,action,detail').order('created_at', { ascending: true }).range(from, from+size-1);
     if(error){ console.error('audit_log fetch failed:', error); break; }
     if(!data || data.length===0) break;
     all.push(...data);
@@ -640,12 +640,19 @@ export default function InvogueCollabHQ() {
           setDeletedDeals(deals.filter(x=>x.deleted));
         }
     };
+    // Coalesce bursts of realtime events into a single refetch. A single user action
+    // (and especially bulk operations) writes to several tables at once; without this,
+    // each row change triggered a full re-read of every table — the main egress driver.
+    let refetchTimer = null;
+    const scheduleRefetch = () => { clearTimeout(refetchTimer); refetchTimer = setTimeout(refetchDeals, 1500); };
+
     const channel = supabase.channel('collab-hq-realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'deals' }, refetchDeals)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'deliverables' }, refetchDeals)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'audit_log' }, refetchDeals)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'payments' }, refetchDeals)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'shipments' }, refetchDeals)
+      // Note: no `audit_log` trigger — audit rows are written alongside deal/payment/etc
+      // changes, which already refresh; subscribing to it caused self-amplifying refetches.
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'deals' }, scheduleRefetch)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'deliverables' }, scheduleRefetch)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'payments' }, scheduleRefetch)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'shipments' }, scheduleRefetch)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'campaigns' }, async () => {
         const {data} = await supabase.from('campaigns').select('*');
         if(data){
@@ -687,7 +694,7 @@ export default function InvogueCollabHQ() {
         if(status === 'CHANNEL_ERROR') console.error('Realtime connection error');
       });
 
-    return () => { supabase.removeChannel(channel); };
+    return () => { clearTimeout(refetchTimer); supabase.removeChannel(channel); };
   }, [loaded]);
 
   // ── Creator Army data (load + realtime) ──
@@ -706,13 +713,15 @@ export default function InvogueCollabHQ() {
       if(ret.data) setCreatorRetainers(ret.data.map(x=>({id:x.id, memberId:x.member_id, inf:x.influencer_name, month:x.month, amount:x.amount||0, status:x.status, paidBy:x.paid_by, paidAt:x.paid_at})));
     };
     load();
+    let armyTimer = null;
+    const scheduleLoad = () => { clearTimeout(armyTimer); armyTimer = setTimeout(load, 1500); };
     const ch = supabase.channel('creator-army-rt')
-      .on('postgres_changes',{event:'*',schema:'public',table:'creator_army_members'},load)
-      .on('postgres_changes',{event:'*',schema:'public',table:'creator_products'},load)
-      .on('postgres_changes',{event:'*',schema:'public',table:'creator_incentives'},load)
-      .on('postgres_changes',{event:'*',schema:'public',table:'creator_retainers'},load)
+      .on('postgres_changes',{event:'*',schema:'public',table:'creator_army_members'},scheduleLoad)
+      .on('postgres_changes',{event:'*',schema:'public',table:'creator_products'},scheduleLoad)
+      .on('postgres_changes',{event:'*',schema:'public',table:'creator_incentives'},scheduleLoad)
+      .on('postgres_changes',{event:'*',schema:'public',table:'creator_retainers'},scheduleLoad)
       .subscribe();
-    return () => { supabase.removeChannel(ch); };
+    return () => { clearTimeout(armyTimer); supabase.removeChannel(ch); };
   }, [loggedIn]);
 
   // ── Reset deals pagination when tab or filter changes ──

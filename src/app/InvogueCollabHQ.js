@@ -92,63 +92,30 @@ const sameCreator = (a,b) => { const pa=phoneKey(a?.phone), pb=phoneKey(b?.phone
 const validUrl = v => { if(!v) return false; const s = v.trim(); return /^https?:\/\/.+/.test(s) || /^[a-zA-Z0-9][\w\-]*\.[a-zA-Z]{2,}/.test(s); };
 
 // ─── SUPABASE DATA LAYER ───
-// audit_log grows past Supabase's 1000-row select cap, which silently dropped the
-// newest deals' history. Page through it so every deal keeps its full audit trail.
-async function fetchAllAuditLogs() {
-  const all = []; let from = 0; const size = 1000;
-  for(;;){
-    const { data, error } = await supabase.from('audit_log').select('deal_id,created_at,user_name,action,detail').order('created_at', { ascending: true }).range(from, from+size-1);
-    if(error){ console.error('audit_log fetch failed:', error); break; }
-    if(!data || data.length===0) break;
-    all.push(...data);
-    if(data.length < size) break;
-    from += size;
+// Supabase returns at most 1000 rows per select and silently drops the rest, so any
+// table read in full must be paged. The id tiebreak keeps pages stable when timestamps tie.
+// Returns { data, error }; on error `data` is null so callers never mistake a partial read for a full one.
+async function fetchAllRows(table, { columns='*', orderBy='created_at', ascending=true } = {}) {
+  const all = []; const size = 1000;
+  for(let from=0;;from+=size){
+    const { data, error } = await supabase.from(table).select(columns)
+      .order(orderBy, { ascending }).order('id', { ascending }).range(from, from+size-1);
+    if(error){ console.error(table+' fetch failed:', error); return { data:null, error }; }
+    all.push(...(data||[]));
+    if(!data || data.length < size) return { data:all, error:null };
   }
-  return all;
 }
 
-async function loadFromSupabase() {
-  const [usersRes, campaignsRes, influencersRes, dealsRes, deliverablesRes, paymentsRes, shipmentsRes, auditRows] = await Promise.all([
-    supabase.from('users').select('*'),
-    supabase.from('campaigns').select('*'),
-    supabase.from('influencers').select('*'),
-    supabase.from('deals').select('*').order('created_at', { ascending: false }),
-    supabase.from('deliverables').select('*'),
-    supabase.from('payments').select('*'),
-    supabase.from('shipments').select('*'),
-    fetchAllAuditLogs(),
-  ]);
-  const auditRes = { data: auditRows };
+// Everything that makes up a collab. Shared by the first load and the live refresh.
+const fetchDealTables = () => Promise.all([
+  fetchAllRows('deals', { ascending:false }),
+  fetchAllRows('deliverables'),
+  fetchAllRows('payments'),
+  fetchAllRows('shipments', { orderBy:'dispatched_at' }), // no created_at column
+  fetchAllRows('audit_log', { columns:'deal_id,created_at,user_name,action,detail' }),
+]);
 
-  const users = (usersRes.data||[]).map(u => ({
-    id:u.id, name:u.name, email:u.email,
-    role:u.role, status:u.status, avatar:u.avatar||u.name?.slice(0,2).toUpperCase(),
-    created:u.created_at?.slice(0,10)||'', monthlyBudget:u.monthly_budget??50000,
-    canCreateArmyCampaigns:u.can_create_army_campaigns||false,
-    canCreateRegularCampaigns:u.can_create_regular_campaigns||false,
-  }));
-
-  const campaigns = (campaignsRes.data||[]).map(c => ({
-    id:c.id, name:c.name, budget:c.budget, target:c.target_influencers,
-    status:c.status, created:c.created_at?.slice(0,10)||'', deadline:c.deadline,
-    brief:c.brief||"", deleted:c.deleted||false, army:c.army||false,
-    agency:c.agency||false, agencyName:c.agency_name||"", agencyPayout:c.agency_payout||0,
-    agencyPaid:c.agency_paid||false, agencyPaidAt:c.agency_paid_at||null, agencyPaidBy:c.agency_paid_by||"",
-    enabled:c.enabled!==false, months:Array.isArray(c.active_months)?c.active_months:[],
-    noAdRights:c.no_ad_rights||false,
-  }));
-
-  const influencers = (influencersRes.data||[]).map(i => ({
-    id:i.id, name:i.name, platform:i.platform, handle:i.handle,
-    profile:i.profile, followers:i.followers, category:i.category,
-    city:i.city, phone:i.phone, email:i.email, address:i.address,
-    poc:i.poc, avgRate:i.avg_rate, rating:i.rating, notes:i.notes,
-    tags:i.tags||[], added:i.created_at?.slice(0,10)||'',
-    bankHolder:i.bank_account_holder||"", bankAccount:i.bank_account_number||"",
-    bankIfsc:i.bank_ifsc||"", panNumber:i.pan_number||"", upiId:i.upi_id||"",
-    defaultPaymentTerms:i.default_payment_terms||"next_15th",
-  }));
-
+const buildDeals = ([dealsRes, deliverablesRes, paymentsRes, shipmentsRes, auditRes]) => {
   const delsByDeal={}, paysByDeal={}, shipByDeal={}, logsByDeal={};
   (deliverablesRes.data||[]).forEach(dl => {
     if(!delsByDeal[dl.deal_id]) delsByDeal[dl.deal_id]=[];
@@ -174,7 +141,7 @@ async function loadFromSupabase() {
     logsByDeal[l.deal_id].push({t:l.created_at,u:l.user_name,a:l.action,d:l.detail||''});
   });
 
-  const deals = (dealsRes.data||[]).map(d => ({
+  return (dealsRes.data||[]).map(d => ({
     id:d.id, collabId:d.collab_id||("INV-"+d.id.slice(0,6).toUpperCase()),
     inf:d.influencer_name, platform:d.platform, followers:d.followers,
     product:d.product, amount:d.amount, status:d.status, cid:d.campaign_id,
@@ -202,6 +169,48 @@ async function loadFromSupabase() {
     dels:delsByDeal[d.id]||[], pays:paysByDeal[d.id]||[],
     ship:shipByDeal[d.id]||null, logs:logsByDeal[d.id]||[],
   }));
+};
+
+const mapInfluencer = i => ({
+  id:i.id, name:i.name, platform:i.platform, handle:i.handle,
+  profile:i.profile, followers:i.followers, category:i.category,
+  city:i.city, phone:i.phone, email:i.email, address:i.address,
+  poc:i.poc, avgRate:i.avg_rate, rating:i.rating, notes:i.notes,
+  tags:i.tags||[], added:i.created_at?.slice(0,10)||'',
+  bankHolder:i.bank_account_holder||"", bankAccount:i.bank_account_number||"",
+  bankIfsc:i.bank_ifsc||"", panNumber:i.pan_number||"", upiId:i.upi_id||"",
+  defaultPaymentTerms:i.default_payment_terms||"next_15th",
+});
+
+async function loadFromSupabase() {
+  const [usersRes, campaignsRes, influencersRes, dealTables] = await Promise.all([
+    supabase.from('users').select('*'),
+    supabase.from('campaigns').select('*'),
+    fetchAllRows('influencers'),
+    fetchDealTables(),
+  ]);
+
+  const users = (usersRes.data||[]).map(u => ({
+    id:u.id, name:u.name, email:u.email,
+    role:u.role, status:u.status, avatar:u.avatar||u.name?.slice(0,2).toUpperCase(),
+    created:u.created_at?.slice(0,10)||'', monthlyBudget:u.monthly_budget??50000,
+    canCreateArmyCampaigns:u.can_create_army_campaigns||false,
+    canCreateRegularCampaigns:u.can_create_regular_campaigns||false,
+  }));
+
+  const campaigns = (campaignsRes.data||[]).map(c => ({
+    id:c.id, name:c.name, budget:c.budget, target:c.target_influencers,
+    status:c.status, created:c.created_at?.slice(0,10)||'', deadline:c.deadline,
+    brief:c.brief||"", deleted:c.deleted||false, army:c.army||false,
+    agency:c.agency||false, agencyName:c.agency_name||"", agencyPayout:c.agency_payout||0,
+    agencyPaid:c.agency_paid||false, agencyPaidAt:c.agency_paid_at||null, agencyPaidBy:c.agency_paid_by||"",
+    enabled:c.enabled!==false, months:Array.isArray(c.active_months)?c.active_months:[],
+    noAdRights:c.no_ad_rights||false,
+  }));
+
+  const influencers = (influencersRes.data||[]).map(mapInfluencer);
+
+  const deals = buildDeals(dealTables);
 
   return { users, campaigns, influencers, deals };
 }
@@ -576,69 +585,12 @@ export default function InvogueCollabHQ() {
     if(!loaded) return;
 
     const refetchDeals = async () => {
-        const {data} = await supabase.from('deals').select('*').order('created_at', { ascending: false });
-        if(data) {
-          // Re-fetch deliverables, payments, shipments, audit logs for updated deals
-          const [delRes, payRes, shipRes, logRows] = await Promise.all([
-            supabase.from('deliverables').select('*'),
-            supabase.from('payments').select('*'),
-            supabase.from('shipments').select('*'),
-            fetchAllAuditLogs(),
-          ]);
-          const logRes = { data: logRows };
-          const delsByDeal={}, paysByDeal={}, shipByDeal={}, logsByDeal={};
-          (delRes.data||[]).forEach(dl => {
-            if(!delsByDeal[dl.deal_id]) delsByDeal[dl.deal_id]=[];
-            delsByDeal[dl.deal_id].push({
-              id:dl.id, type:dl.type, desc:dl.description, st:dl.status,
-              link:dl.live_link||'',
-              feedback:dl.feedback||'',
-              submitNote:dl.submit_note||'',
-              variations:Array.isArray(dl.variations)?dl.variations:[],
-              history:Array.isArray(dl.history)?dl.history:[],
-            });
-          });
-          (payRes.data||[]).forEach(p => {
-            if(!paysByDeal[p.deal_id]) paysByDeal[p.deal_id]=[];
-            paysByDeal[p.deal_id].push({id:p.id,type:p.type,amount:p.amount,note:p.note||'',date:p.created_at?.slice(0,10)||''});
-          });
-          (shipRes.data||[]).forEach(s => {
-            shipByDeal[s.deal_id]={track:s.tracking_id,carrier:s.carrier,st:s.status,dispAt:s.dispatched_at,dispBy:s.dispatched_by,delAt:s.delivered_at};
-          });
-          (logRes.data||[]).forEach(l => {
-            if(!l.deal_id) return;
-            if(!logsByDeal[l.deal_id]) logsByDeal[l.deal_id]=[];
-            logsByDeal[l.deal_id].push({t:l.created_at,u:l.user_name,a:l.action,d:l.detail||''});
-          });
-          const deals = data.map(d => ({
-            id:d.id, inf:d.influencer_name, platform:d.platform, followers:d.followers,
-            product:d.product, amount:d.amount, status:d.status, cid:d.campaign_id,
-            usage:d.usage_rights, deadline:d.deadline, profile:d.profile_link,
-            phone:d.phone, address:d.address, by:d.created_by, at:d.created_at,
-            assignedTo:d.assigned_to||null, transferredFrom:d.transferred_from||null, transferredAt:d.transferred_at||null, transferredBy:d.transferred_by||null,
-            statusBeforeDrop:d.status_before_drop||null,
-            appBy:d.approved_by, appAt:d.approved_at, ackAt:d.acknowledged_at, ackToken:d.acknowledge_token,
-    adStatus:d.ad_status||null, usageDays:d.usage_days||null, usageEndDate:d.usage_end_date||null,
-    adNotes:d.ad_notes||"", adPlatformLink:d.ad_platform_link||"",
-    reuseRequested:d.reuse_requested||false, reuseRequestedAt:d.reuse_requested_at||null, reuseRequestedBy:d.reuse_requested_by||"",
-            email:d.email||"", payment_terms:d.payment_terms||"", pan_number:d.pan_number||"", pan_name:d.pan_name||"",
-            paymentDueDate:d.payment_due_date||null, tdsRate:d.tds_rate??10, tdsAmount:d.tds_amount||0,
-            products:d.products||(d.products_json?JSON.parse(d.products_json):[])||[],
-            paymentFormSent:d.payment_form_sent||false, paymentFormSentAt:d.payment_form_sent_at||null,
-            payment_token:d.payment_token||null, paymentDetails:d.payment_details||null, paymentDetailsAt:d.payment_details_submitted_at||null,
-    agencyManaged:d.agency_managed||false, agencyName:d.agency_name||"", agencyGst:d.agency_gst||"", agencyInvoiceUrl:d.agency_invoice_url||"",
-            inv:d.invoice_amount!=null?{amount:d.invoice_amount,match:d.invoice_match,at:d.invoice_at,note:d.invoice_note,link:d.invoice_note}:null,
-            shipHistory:d.ship_history||[],
-            renegotiationNote:d.renegotiation_note||"", reapprovalNote:d.reapproval_note||"",
-            managerNote:d.manager_note||"", internalNote:d.internal_note||"", rejectionReason:d.rejection_reason||"",
-            productOnHand:d.no_shipment||false, creatorArmy:d.creator_army||false, armyMonth:d.army_month||null,
-            deleted:d.deleted||false,
-            dels:delsByDeal[d.id]||[], pays:paysByDeal[d.id]||[],
-            ship:shipByDeal[d.id]||null, logs:logsByDeal[d.id]||[],
-          }));
-          setDeals(deals.filter(x=>!x.deleted));
-          setDeletedDeals(deals.filter(x=>x.deleted));
-        }
+      const tables = await fetchDealTables();
+      // If any read failed, keep what's on screen rather than blanking deliverables or history.
+      if(tables.some(t=>t.error)) return;
+      const all = buildDeals(tables);
+      setDeals(all.filter(x=>!x.deleted));
+      setDeletedDeals(all.filter(x=>x.deleted));
     };
     // Coalesce bursts of realtime events into a single refetch. A single user action
     // (and especially bulk operations) writes to several tables at once; without this,
@@ -680,14 +632,8 @@ export default function InvogueCollabHQ() {
         })));
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'influencers' }, async () => {
-        const {data} = await supabase.from('influencers').select('*');
-        if(data) setInfluencers(data.map(i => ({
-          id:i.id, name:i.name, platform:i.platform, handle:i.handle,
-          profile:i.profile, followers:i.followers, category:i.category,
-          city:i.city, phone:i.phone, email:i.email, address:i.address,
-          poc:i.poc, avgRate:i.avg_rate, rating:i.rating, notes:i.notes,
-          tags:i.tags||[], added:i.created_at?.slice(0,10)||'',
-        })));
+        const {data} = await fetchAllRows('influencers');
+        if(data) setInfluencers(data.map(mapInfluencer));
       })
       .subscribe((status) => {
         if(status === 'SUBSCRIBED') console.log('Realtime connected');
